@@ -1,0 +1,38 @@
+*.o
+*.so
+*.a
+dash_c2pa_signer
+build/
+
+# Certificates and keys (NEVER COMMIT!)
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Test data
+test_dash_content/
+**/c2pa-out/
+
+# Temp files
+*.tmp
+*.bak
+*~
+.DS_Store
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# CMake
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile.cmake
+*.cmake
+
+# Logs
+*.log

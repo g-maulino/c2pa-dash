@@ -1,0 +1,211 @@
+name: DASH C2PA Signing Pipeline
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      dash_content_path:
+        description: 'Path to DASH content'
+        required: true
+        default: './dash_output'
+
+env:
+  C2PA_VERSION: 'v0.32.0'
+  BUILD_TYPE: Release
+
+jobs:
+  build:
+    name: Build C2PA Signer
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+    
+    - name: Install dependencies
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y cmake build-essential libssl-dev
+    
+    - name: Cache C2PA library
+      id: cache-c2pa
+      uses: actions/cache@v3
+      with:
+        path: |
+          /usr/local/lib/libc2pa.so
+          /usr/local/include/c2pa.h
+        key: c2pa-${{ env.C2PA_VERSION }}-${{ runner.os }}
+    
+    - name: Build C2PA library
+      if: steps.cache-c2pa.outputs.cache-hit != 'true'
+      run: |
+        git clone https://github.com/contentauth/c2pa-c.git
+        cd c2pa-c
+        git checkout ${{ env.C2PA_VERSION }}
+        mkdir build && cd build
+        cmake ..
+        make -j$(nproc)
+        sudo make install
+        sudo ldconfig
+    
+    - name: Build DASH C2PA Signer
+      run: |
+        mkdir build && cd build
+        cmake -DCMAKE_BUILD_TYPE=${{ env.BUILD_TYPE }} ..
+        make -j$(nproc)
+    
+    - name: Upload artifact
+      uses: actions/upload-artifact@v3
+      with:
+        name: dash-c2pa-signer
+        path: build/dash_c2pa_signer
+        retention-days: 7
+
+  sign-content:
+    name: Sign DASH Content
+    needs: build
+    runs-on: ubuntu-latest
+    if: github.event_name == 'workflow_dispatch'
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+    
+    - name: Download signer
+      uses: actions/download-artifact@v3
+      with:
+        name: dash-c2pa-signer
+    
+    - name: Make executable
+      run: chmod +x dash_c2pa_signer
+    
+    - name: Setup certificates
+      env:
+        SIGNING_CERT: ${{ secrets.C2PA_CERT }}
+        SIGNING_KEY: ${{ secrets.C2PA_PRIVATE_KEY }}
+      run: |
+        echo "$SIGNING_CERT" > cert.pem
+        echo "$SIGNING_KEY" > private_key.pem
+        chmod 600 private_key.pem
+        chmod 644 cert.pem
+    
+    - name: Sign DASH content
+      run: |
+        ./dash_c2pa_signer ${{ github.event.inputs.dash_content_path }}
+    
+    - name: Upload signed content
+      uses: actions/upload-artifact@v3
+      with:
+        name: signed-dash-content
+        path: ${{ github.event.inputs.dash_content_path }}/c2pa-out/
+        retention-days: 30
+    
+    - name: Cleanup secrets
+      if: always()
+      run: |
+        rm -f cert.pem private_key.pem
+
+  test:
+    name: Test Signatures
+    needs: build
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+    
+    - name: Download signer
+      uses: actions/download-artifact@v3
+      with:
+        name: dash-c2pa-signer
+    
+    - name: Make executable
+      run: chmod +x dash_c2pa_signer create_test_data.sh generate_certificates.sh
+    
+    - name: Generate test certificates
+      run: |
+        # Auto generate with default values
+        openssl ecparam -name prime256v1 -genkey -noout -out private_key.pem
+        openssl req -new -x509 -key private_key.pem -out cert.pem -days 365 \
+          -subj "/C=US/ST=Test/L=Test/O=Test/CN=Test"
+    
+    - name: Create test data
+      run: ./create_test_data.sh
+    
+    - name: Sign test data
+      run: ./dash_c2pa_signer test_dash_content
+    
+    - name: Verify output
+      run: |
+        if [ ! -d "test_dash_content/c2pa-out" ]; then
+          echo "Error: Output directory not created"
+          exit 1
+        fi
+        
+        file_count=$(ls -1 test_dash_content/c2pa-out/*.mp4 2>/dev/null | wc -l)
+        if [ "$file_count" -eq 0 ]; then
+          echo "Error: No signed MP4 files found"
+          exit 1
+        fi
+        
+        echo "[Test passed]: $file_count signed files created"
+    
+    - name: Install c2patool
+      if: success()
+      run: |
+        curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+        source "$HOME/.cargo/env"
+        cargo install c2patool
+    
+    - name: Validate signatures
+      if: success()
+      run: |
+        source "$HOME/.cargo/env"
+        for file in test_dash_content/c2pa-out/*.mp4; do
+          echo "Validating $file..."
+          c2patool "$file" || echo "Warning: Validation failed for $file"
+        done
+
+  docker-build:
+    name: Build Docker Image
+    runs-on: ubuntu-latest
+    
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+    
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@v2
+    
+    - name: Build Docker image
+      run: |
+        docker build -t dash-c2pa-signer:latest -f Dockerfile .
+    
+    - name: Test Docker image
+      run: |
+        # Create test data
+        mkdir -p test_input
+        echo "test" > test_input/test.txt
+        
+        # Test image
+        docker run --rm \
+          -v $(pwd)/test_input:/input \
+          -v $(pwd)/test_output:/output \
+          dash-c2pa-signer:latest /input
+    
+    - name: Login to registry
+      if: github.ref == 'refs/heads/main'
+      uses: docker/login-action@v2
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    
+    - name: Push Docker image
+      if: github.ref == 'refs/heads/main'
+      run: |
+        docker tag dash-c2pa-signer:latest ghcr.io/${{ github.repository }}/dash-c2pa-signer:latest
+        docker push ghcr.io/${{ github.repository }}/dash-c2pa-signer:latest

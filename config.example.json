@@ -1,0 +1,36 @@
+{
+  "description": "Config for DASH C2PA Signer",
+  "version": "1.0",
+  
+  "signature": {
+    "algorithm": "es256",
+    "cert_path": "cert.pem",
+    "private_key_path": "private_key.pem",
+    "comment": "Available algorithms: es256, ps256, ps384, ps512, ed25519"
+  },
+  
+  "manifest": {
+    "claim_generator": "DASH C2PA Signer v1.0",
+    "creator": {
+      "name": "bytestream",
+      "identifier": "https://bytestream.fr"
+    },
+    "assertions": {
+      "include_creation_date": true,
+      "include_software_agent": true,
+      "custom_assertions": []
+    }
+  },
+  
+  "processing": {
+    "file_extensions": [".mpd", ".mp4", ".m4s", ".m4v", ".m4a"],
+    "output_directory": "c2pa-out",
+    "preserve_structure": true,
+    "verbose": true
+  },
+  
+  "notes": [
+    "This is a config file example",
+    "TODO: remove hardcoding of values in the code"
+  ]
+}
